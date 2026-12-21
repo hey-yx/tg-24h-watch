@@ -30,14 +30,17 @@ HOST = "127.0.0.1"
 PORT = int(os.environ.get("TG_WB_UI_PORT", "8765"))
 CST = watch.CST
 
-DEFAULT_SCHEDULE = {"scan_interval_minutes": 5, "digest_time": "21:00"}
+DEFAULT_SCHEDULE = {"scan_interval_minutes": 5, "digest_time": "21:00", "digest_enabled": True}
 SCHED_LOCK = threading.Lock()
 SCHED_STATE: dict[str, float] = {"next_scan": 0.0, "next_digest": 0.0}
 SCHED_WAKE = threading.Event()
 SCHED_STOP = threading.Event()
 
-AUTH = {"ts": 0.0, "ok": False, "user": "", "accounts": []}
+AUTH = {"ts": 0.0, "ok": False, "user": "", "accounts": [], "refreshing": False}
 AUTH_LOCK = threading.Lock()
+AUTH_TTL_SEC = 180.0
+TG_CLIENTS_CACHE: dict = {"ts": 0.0, "items": []}
+TG_CLIENTS_LOCK = threading.Lock()
 
 
 def _ensure_accounts_list(cfg: dict) -> list[dict]:
@@ -103,6 +106,24 @@ def fmt_user(me) -> str:
     return f"{name} @{un} (id={me.id})".strip()
 
 
+def _trigger_auth_refresh() -> None:
+    with AUTH_LOCK:
+        if AUTH["refreshing"]:
+            return
+        AUTH["refreshing"] = True
+
+    def _run() -> None:
+        try:
+            check_auth(force=True)
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            with AUTH_LOCK:
+                AUTH["refreshing"] = False
+
+    threading.Thread(target=_run, daemon=True, name="tg-auth-refresh").start()
+
+
 def check_auth(force: bool = False) -> dict:
     snap = qrman.snapshot()
     if snap["state"] in ("starting", "waiting"):
@@ -110,9 +131,49 @@ def check_auth(force: bool = False) -> dict:
             if AUTH["accounts"]:
                 return {"ok": AUTH["ok"], "user": AUTH["user"], "accounts": AUTH["accounts"], "error": ""}
         return {"ok": False, "user": "", "accounts": [], "error": ""}
-    with AUTH_LOCK:
-        if not force and time.time() - AUTH["ts"] < 60:
-            return {"ok": AUTH["ok"], "user": AUTH["user"], "accounts": AUTH["accounts"], "error": ""}
+    if not force:
+        with AUTH_LOCK:
+            has_cache = bool(AUTH["ts"])
+            fresh = has_cache and (time.time() - AUTH["ts"] < AUTH_TTL_SEC)
+            cached = {"ok": AUTH["ok"], "user": AUTH["user"], "accounts": AUTH["accounts"], "error": ""}
+        if has_cache:
+            if not fresh:
+                _trigger_auth_refresh()
+            return cached
+        _trigger_auth_refresh()
+        cfg = load_cfg()
+        accounts = watch.get_accounts(cfg)
+        db = watch.open_db(cfg)
+        try:
+            counts = dict(db.execute("SELECT account_id, COUNT(*) FROM account_groups GROUP BY account_id").fetchall())
+            errs = {acc["id"]: watch.meta_get(db, f"acc_err_{acc['id']}", "") for acc in accounts}
+        finally:
+            db.close()
+        snap_accounts = [{
+            "id": acc["id"],
+            "label": acc.get("label", ""),
+            "session": acc["session"],
+            "enabled": bool(acc.get("enabled", True)),
+            "authorized": bool(acc.get("user")),
+            "user": acc.get("user", ""),
+            "proxy": acc.get("proxy", ""),
+            "device_model": acc.get("device_model") or cfg.get("device_model", "tg-24h-watch"),
+            "system_version": acc.get("system_version") or cfg.get("system_version", "macOS"),
+            "app_version": acc.get("app_version") or cfg.get("app_version", "1.0.0"),
+            "api_id": acc.get("api_id") or 0,
+            "has_api_hash": bool(acc.get("api_hash")),
+            "last_error": errs.get(acc["id"], ""),
+            "groups_count": int(counts.get(acc["id"], 0)),
+        } for acc in accounts]
+        active_authed = [a for a in snap_accounts if a["enabled"] and a["authorized"]]
+        any_authed = active_authed or [a for a in snap_accounts if a["authorized"]]
+        if len(any_authed) == 1:
+            user_summary = any_authed[0]["user"]
+        elif len(any_authed) > 1:
+            user_summary = f"{any_authed[0]['user']} 等 {len(any_authed)} 个账号"
+        else:
+            user_summary = ""
+        return {"ok": len(active_authed) > 0, "user": user_summary, "accounts": snap_accounts, "error": "", "checking": True}
     cfg = load_cfg()
     accounts = watch.get_accounts(cfg)
     db = watch.open_db(cfg)
@@ -424,7 +485,16 @@ def _normalize_schedule(raw) -> dict:
     digest_time = str(sched.get("digest_time") or DEFAULT_SCHEDULE["digest_time"]).strip()
     if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", digest_time):
         digest_time = DEFAULT_SCHEDULE["digest_time"]
-    return {"scan_interval_minutes": minutes, "digest_time": digest_time}
+    raw_enabled = sched.get("digest_enabled", DEFAULT_SCHEDULE["digest_enabled"])
+    if isinstance(raw_enabled, str):
+        digest_enabled = raw_enabled.strip().lower() not in ("0", "false", "no", "off", "")
+    else:
+        digest_enabled = bool(raw_enabled)
+    return {
+        "scan_interval_minutes": minutes,
+        "digest_time": digest_time,
+        "digest_enabled": digest_enabled,
+    }
 
 
 def get_schedule(cfg: dict) -> dict:
@@ -452,7 +522,7 @@ def reset_scheduler_times(cfg: dict | None = None) -> None:
     now = time.time()
     with SCHED_LOCK:
         SCHED_STATE["next_scan"] = now + _jittered_interval_sec(sched["scan_interval_minutes"])
-        SCHED_STATE["next_digest"] = next_digest_ts(sched["digest_time"], now)
+        SCHED_STATE["next_digest"] = next_digest_ts(sched["digest_time"], now) if sched["digest_enabled"] else 0.0
     SCHED_WAKE.set()
 
 
@@ -462,23 +532,26 @@ def read_schedule_state(cfg: dict | None = None) -> dict:
     now = time.time()
     with SCHED_LOCK:
         next_scan = SCHED_STATE.get("next_scan") or now + sched["scan_interval_minutes"] * 60
-        next_digest = SCHED_STATE.get("next_digest") or next_digest_ts(sched["digest_time"], now)
+        if sched["digest_enabled"]:
+            next_digest = SCHED_STATE.get("next_digest") or next_digest_ts(sched["digest_time"], now)
+        else:
+            next_digest = 0.0
     return {
         "available": True,
         "error": "",
         "scan_interval_minutes": sched["scan_interval_minutes"],
         "digest_time": sched["digest_time"],
         "alert_next_run_at": datetime.fromtimestamp(next_scan, CST).isoformat(timespec="seconds"),
-        "digest_next_run_at": datetime.fromtimestamp(next_digest, CST).isoformat(timespec="seconds"),
+        "digest_next_run_at": datetime.fromtimestamp(next_digest, CST).isoformat(timespec="seconds") if next_digest else "",
         "alert_next_ts": int(next_scan),
-        "digest_next_ts": int(next_digest),
+        "digest_next_ts": int(next_digest) if next_digest else 0,
         "alert_enabled": True,
-        "digest_enabled": True,
+        "digest_enabled": bool(sched["digest_enabled"]),
     }
 
 
 def api_save_schedule(body: dict) -> tuple[int, dict]:
-    if "scan_interval_minutes" not in body and "digest_time" not in body:
+    if "scan_interval_minutes" not in body and "digest_time" not in body and "digest_enabled" not in body:
         return 400, {"ok": False, "error": "没有要保存的定时设置"}
     cfg = load_cfg()
     sched = get_schedule(cfg)
@@ -495,6 +568,12 @@ def api_save_schedule(body: dict) -> tuple[int, dict]:
         if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", digest_time):
             return 400, {"ok": False, "error": "每日汇总时间格式不对，应为 HH:MM，例如 21:00"}
         sched["digest_time"] = digest_time
+    if "digest_enabled" in body:
+        raw_enabled = body.get("digest_enabled")
+        if isinstance(raw_enabled, str):
+            sched["digest_enabled"] = raw_enabled.strip().lower() not in ("0", "false", "no", "off", "")
+        else:
+            sched["digest_enabled"] = bool(raw_enabled)
     cfg["schedule"] = sched
     save_cfg(cfg)
     reset_scheduler_times(cfg)
@@ -552,7 +631,8 @@ def run_scheduled_scan() -> None:
     watch.log(f"scheduled scan ok new={len(new)}")
     if ok and new:
         max_text = int(cfg.get("max_monitor_text", 400) or 400)
-        text = notify.format_alert(new, max_text)
+        tpl = (cfg.get("notify") or {}).get("template")
+        text = notify.format_alert(new, max_text, template=tpl)
         results = _notify_record(cfg, text, "alert", f"{watch.intent_label(cfg)} · 新消息")
         db = watch.open_db(cfg)
         try:
@@ -592,15 +672,19 @@ def scheduler_loop(stop_event: threading.Event) -> None:
         with SCHED_LOCK:
             if not SCHED_STATE.get("next_scan"):
                 SCHED_STATE["next_scan"] = now + _jittered_interval_sec(sched["scan_interval_minutes"])
-            if not SCHED_STATE.get("next_digest"):
-                SCHED_STATE["next_digest"] = next_digest_ts(sched["digest_time"], now)
             if now >= SCHED_STATE["next_scan"]:
                 due_scan = True
                 SCHED_STATE["next_scan"] = now + _jittered_interval_sec(sched["scan_interval_minutes"])
-            if now >= SCHED_STATE["next_digest"]:
-                due_digest = True
-                SCHED_STATE["next_digest"] = next_digest_ts(sched["digest_time"], now + 1)
-            wait_for = max(1.0, min(SCHED_STATE["next_scan"] - now, SCHED_STATE["next_digest"] - now))
+            if sched["digest_enabled"]:
+                if not SCHED_STATE.get("next_digest"):
+                    SCHED_STATE["next_digest"] = next_digest_ts(sched["digest_time"], now)
+                if now >= SCHED_STATE["next_digest"]:
+                    due_digest = True
+                    SCHED_STATE["next_digest"] = next_digest_ts(sched["digest_time"], now + 1)
+                wait_for = max(1.0, min(SCHED_STATE["next_scan"] - now, SCHED_STATE["next_digest"] - now))
+            else:
+                SCHED_STATE["next_digest"] = 0.0
+                wait_for = max(1.0, SCHED_STATE["next_scan"] - now)
         if due_scan:
             run_scheduled_scan()
         if due_digest:
@@ -713,9 +797,13 @@ def api_test_channel(body: dict) -> tuple[int, dict]:
     return 200, {"ok": True}
 
 def detect_tg_clients() -> list[dict]:
-    """扫描本机支持 tg:// 协议的桌面客户端（macOS）。"""
+    """扫描本机支持 tg:// 协议的桌面客户端（macOS，带 5 分钟缓存）。"""
     if sys.platform != "darwin":
         return []
+    now = time.time()
+    with TG_CLIENTS_LOCK:
+        if TG_CLIENTS_CACHE["ts"] and now - TG_CLIENTS_CACHE["ts"] < 300:
+            return list(TG_CLIENTS_CACHE["items"])
     found: dict[str, dict] = {}
     roots = [Path("/Applications"), Path.home() / "Applications"]
     for base in roots:
@@ -741,7 +829,11 @@ def detect_tg_clients() -> list[dict]:
                 continue
             name = str(info.get("CFBundleDisplayName") or info.get("CFBundleName") or app.stem).strip()
             found[bid] = {"id": bid, "name": name, "path": str(app)}
-    return sorted(found.values(), key=lambda x: (0 if x["name"].lower() == "telegram" else 1, x["name"].lower()))
+    items = sorted(found.values(), key=lambda x: (0 if x["name"].lower() == "telegram" else 1, x["name"].lower()))
+    with TG_CLIENTS_LOCK:
+        TG_CLIENTS_CACHE["ts"] = now
+        TG_CLIENTS_CACHE["items"] = items
+    return list(items)
 
 
 def to_tg_deeplink(url: str) -> str:
@@ -956,6 +1048,26 @@ def api_accounts_delete(body: dict) -> tuple[int, dict]:
     return 200, {"ok": True, "removed_groups": removed_groups}
 
 
+def api_save_template(body: dict) -> tuple[int, dict]:
+    cfg = load_cfg()
+    tpl = notify.normalize_template(body)
+    if tpl["preset"] == "custom" and not tpl["custom_item"].strip():
+        return 400, {"ok": False, "error": "自定义单条模板不能为空"}
+    notify_cfg = dict(cfg.get("notify") or {})
+    notify_cfg["template"] = tpl
+    cfg["notify"] = notify_cfg
+    save_cfg(cfg)
+    return 200, {"ok": True, "template": tpl}
+
+
+def api_preview_template(body: dict) -> tuple[int, dict]:
+    cfg = load_cfg()
+    max_text = int(cfg.get("max_monitor_text", 400) or 400)
+    tpl = notify.normalize_template(body)
+    text = notify.format_alert(notify.sample_candidates(), max_text=max_text, template=tpl)
+    return 200, {"ok": True, "preview": text, "template": tpl}
+
+
 def api_state() -> dict:
     cfg = load_cfg()
     auth = check_auth()
@@ -971,6 +1083,7 @@ def api_state() -> dict:
         groups_total = db.execute("SELECT COUNT(*) FROM groups WHERE COALESCE(stale, 0)=0").fetchone()[0]
         groups_enabled = db.execute("SELECT COUNT(*) FROM groups WHERE enabled=1 AND COALESCE(stale, 0)=0").fetchone()[0]
         groups_stale = db.execute("SELECT COUNT(*) FROM groups WHERE COALESCE(stale, 0)=1").fetchone()[0]
+        blocked_count = db.execute("SELECT COUNT(*) FROM blocked_senders").fetchone()[0]
         last_cand = db.execute("SELECT MAX(date) FROM candidates").fetchone()[0]
         meta = {k: watch.meta_get(db, k, "") for k in meta_keys}
     finally:
@@ -994,12 +1107,15 @@ def api_state() -> dict:
         },
         "intent": cfg.get("intent") or {},
         "criteria": CRITERIA.read_text(encoding="utf-8") if CRITERIA.exists() else "",
+        "blacklist_count": blocked_count,
         "schedule": read_schedule_state(cfg),
         "telegram": _telegram_public(cfg),
         "notify": {
             "channels": channels,
             "types": notify.type_meta(),
             "categories": notify.category_meta(),
+            "template": notify.normalize_template((cfg.get("notify") or {}).get("template")),
+            "template_meta": notify.template_meta(),
             "last_alert_at": int(meta["last_alert_at"] or 0),
             "last_alert_count": int(meta["last_alert_count"] or 0),
             "last_alert_result": _parse_results(meta["last_alert_result"]),
@@ -1182,6 +1298,7 @@ def api_save_intent(body: dict) -> tuple[int, dict]:
 def api_hits(limit: int = 50) -> list[dict]:
     db = watch.open_db(load_cfg())
     try:
+        blocked_ids, blocked_usernames = watch.load_blocked_senders(db)
         rows = db.execute(
             "SELECT id,level,pattern,date,chat_title,chat_username,COALESCE(sender_id,0),sender_name,sender_username,text,link "
             "FROM candidates ORDER BY id DESC LIMIT ?",
@@ -1193,6 +1310,7 @@ def api_hits(limit: int = 50) -> list[dict]:
         {
             "id": r[0], "level": r[1], "pattern": r[2] or "", "date": r[3], "chat_title": r[4], "chat_username": r[5] or "",
             "sender_id": r[6] or 0, "sender_name": r[7] or "", "sender_username": r[8] or "", "text": r[9] or "", "link": r[10] or "",
+            "is_blocked": watch.is_sender_blocked(blocked_ids, blocked_usernames, r[6] or 0, r[8] or ""),
         }
         for r in rows
     ]
@@ -1241,6 +1359,125 @@ def api_hits_clear(body: dict) -> tuple[int, dict]:
             return 400, {"ok": False, "error": f"不支持的清理范围：{scope}"}
         db.commit()
         return 200, {"ok": True, "deleted": cur.rowcount, "scope": scope}
+    finally:
+        db.close()
+
+
+def api_blacklist() -> list[dict]:
+    db = watch.open_db(load_cfg())
+    try:
+        rows = db.execute(
+            "SELECT id, COALESCE(sender_id,0), COALESCE(sender_username,''), COALESCE(sender_name,''), COALESCE(created_at,0) "
+            "FROM blocked_senders ORDER BY id DESC"
+        ).fetchall()
+    finally:
+        db.close()
+    return [
+        {
+            "id": r[0],
+            "sender_id": r[1] or 0,
+            "sender_username": r[2] or "",
+            "sender_name": r[3] or "",
+            "created_at": r[4] or 0,
+        }
+        for r in rows
+    ]
+
+
+def api_blacklist_add(body: dict) -> tuple[int, dict]:
+    raw_sid = body.get("sender_id")
+    try:
+        sender_id = int(raw_sid or 0)
+    except (TypeError, ValueError):
+        return 400, {"ok": False, "error": "发送人 ID 必须是数字"}
+    if sender_id < 0:
+        return 400, {"ok": False, "error": "发送人 ID 无效"}
+    sender_username = watch.normalize_sender_username(body.get("sender_username") or "")
+    sender_name = str(body.get("sender_name") or "").strip()
+    if not sender_id and not sender_username:
+        return 400, {"ok": False, "error": "缺少发送人 ID 或 @用户名，无法加入黑名单"}
+    remove_existing = bool(body.get("remove_existing", True))
+    now = int(time.time())
+    db = watch.open_db(load_cfg())
+    try:
+        existing = None
+        if sender_id:
+            existing = db.execute("SELECT id, sender_username, sender_name FROM blocked_senders WHERE sender_id=?", (sender_id,)).fetchone()
+        if existing is None and sender_username:
+            existing = db.execute(
+                "SELECT id, sender_username, sender_name FROM blocked_senders WHERE lower(sender_username)=?",
+                (sender_username,),
+            ).fetchone()
+        if existing:
+            row_id = existing[0]
+            new_uname = sender_username or existing[1] or ""
+            new_name = sender_name or existing[2] or ""
+            db.execute(
+                "UPDATE blocked_senders SET sender_id=CASE WHEN ?>0 THEN ? ELSE sender_id END, "
+                "sender_username=?, sender_name=? WHERE id=?",
+                (sender_id, sender_id, new_uname, new_name, row_id),
+            )
+            already = True
+        else:
+            cur = db.execute(
+                "INSERT INTO blocked_senders(sender_id, sender_username, sender_name, created_at) VALUES(?,?,?,?)",
+                (sender_id, sender_username, sender_name, now),
+            )
+            row_id = cur.lastrowid
+            already = False
+        deleted = 0
+        if remove_existing:
+            clauses = []
+            params = []
+            if sender_id:
+                clauses.append("COALESCE(sender_id,0)=?")
+                params.append(sender_id)
+            if sender_username:
+                clauses.append("lower(ltrim(COALESCE(sender_username,''),'@'))=?")
+                params.append(sender_username)
+            if clauses:
+                dcur = db.execute(f"DELETE FROM candidates WHERE {' OR '.join(clauses)}", params)
+                deleted = dcur.rowcount
+        db.commit()
+        return 200, {
+            "ok": True,
+            "id": row_id,
+            "already_blocked": already,
+            "deleted": deleted,
+        }
+    finally:
+        db.close()
+
+
+def api_blacklist_remove(body: dict) -> tuple[int, dict]:
+    db = watch.open_db(load_cfg())
+    try:
+        raw_id = body.get("id")
+        if raw_id is not None:
+            try:
+                bid = int(raw_id)
+            except (TypeError, ValueError):
+                return 400, {"ok": False, "error": "id 参数无效"}
+            cur = db.execute("DELETE FROM blocked_senders WHERE id=?", (bid,))
+        else:
+            try:
+                sender_id = int(body.get("sender_id") or 0)
+            except (TypeError, ValueError):
+                sender_id = 0
+            sender_username = watch.normalize_sender_username(body.get("sender_username") or "")
+            clauses = []
+            params = []
+            if sender_id:
+                clauses.append("COALESCE(sender_id,0)=?")
+                params.append(sender_id)
+            if sender_username:
+                clauses.append("lower(sender_username)=?")
+                params.append(sender_username)
+            if not clauses:
+                return 400, {"ok": False, "error": "请指定要解除屏蔽的发送人"}
+            cur = db.execute(f"DELETE FROM blocked_senders WHERE {' OR '.join(clauses)}", params)
+        db.commit()
+        return 200, {"ok": True, "removed": cur.rowcount}
     finally:
         db.close()
 
@@ -1664,6 +1901,8 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError:
                     limit = 50
                 self._json(200, api_hits(max(1, min(limit, 200))))
+            elif path == "/api/blacklist":
+                self._json(200, api_blacklist())
             else:
                 self._json(404, {"ok": False, "error": "not found"})
         except Exception as e:  # noqa: BLE001
@@ -1719,6 +1958,12 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/hits/clear":
                 status, res = api_hits_clear(body)
                 self._json(status, res)
+            elif path == "/api/blacklist/add":
+                status, res = api_blacklist_add(body)
+                self._json(status, res)
+            elif path == "/api/blacklist/remove":
+                status, res = api_blacklist_remove(body)
+                self._json(status, res)
             elif path == "/api/intent":
                 status, res = api_save_intent(body)
                 self._json(status, res)
@@ -1740,6 +1985,12 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/channels/test":
                 status, res = api_test_channel(body)
                 self._json(status, res)
+            elif path == "/api/channels/template":
+                status, res = api_save_template(body)
+                self._json(status, res)
+            elif path == "/api/channels/template/preview":
+                status, res = api_preview_template(body)
+                self._json(status, res)
             else:
                 self._json(404, {"ok": False, "error": "not found"})
         except Exception as e:  # noqa: BLE001
@@ -1753,6 +2004,7 @@ def main() -> None:
         write_criteria(cfg["intent"])
     reset_scheduler_times(cfg)
     threading.Thread(target=scheduler_loop, args=(SCHED_STOP,), daemon=True, name="tg-24h-watch-scheduler").start()
+    _trigger_auth_refresh()
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
     print(f"tg-24h-watch UI: http://{HOST}:{PORT}", flush=True)
     srv.serve_forever()

@@ -1,4 +1,4 @@
-# tg-24h-watch
+# <img src="docs/logo.svg" alt="tg-24h-watch logo" width="28" height="28" align="center"> tg-24h-watch
 
 tg-24h-watch 是一个本地运行的 Telegram 群聊意向监听工具：增量扫描指定群聊消息，按关键词与方向规则筛出目标意向后写入本地队列，支持即时推送到多种通知渠道，并按设定时间发送每日汇总。
 

@@ -121,6 +121,15 @@ def open_db(cfg: dict) -> sqlite3.Connection:
             updated_at INTEGER,
             PRIMARY KEY (account_id, chat_id)
         );
+        CREATE TABLE IF NOT EXISTS blocked_senders (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sender_id INTEGER DEFAULT 0,
+            sender_username TEXT DEFAULT '',
+            sender_name TEXT DEFAULT '',
+            created_at INTEGER DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_blocked_senders_sid ON blocked_senders(sender_id);
+        CREATE INDEX IF NOT EXISTS idx_blocked_senders_uname ON blocked_senders(sender_username);
         """
     )
     # 只在首次迁移时写库；每次开库都写会让并发请求互相锁住。
@@ -165,6 +174,34 @@ def meta_get(db, key: str, default: str = "") -> str:
 
 def meta_set(db, key: str, value: str) -> None:
     db.execute("INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (key, value))
+
+
+def normalize_sender_username(username: str) -> str:
+    return str(username or "").strip().lstrip("@").lower()
+
+
+def load_blocked_senders(db: sqlite3.Connection) -> tuple[set[int], set[str]]:
+    ids: set[int] = set()
+    usernames: set[str] = set()
+    for sid, uname in db.execute("SELECT COALESCE(sender_id, 0), COALESCE(sender_username, '') FROM blocked_senders").fetchall():
+        if sid:
+            ids.add(int(sid))
+        u = normalize_sender_username(uname)
+        if u:
+            usernames.add(u)
+    return ids, usernames
+
+
+def is_sender_blocked(
+    blocked_ids: set[int],
+    blocked_usernames: set[str],
+    sender_id: int = 0,
+    sender_username: str = "",
+) -> bool:
+    if sender_id and int(sender_id) in blocked_ids:
+        return True
+    u = normalize_sender_username(sender_username)
+    return bool(u and u in blocked_usernames)
 
 
 def get_accounts(cfg: dict) -> list[dict]:
@@ -361,7 +398,7 @@ ACCOUNT_TERMS = (
 BUY_EXPLICIT_TERMS = (
     r"求购|收购|急收|高价收|大量收|长期收|收点|收个|收几个|收批|收一批|收号|"
     r"买号|买个|买几个|买点|想买|想收|想入|要买|要收|急需|"
-    r"求个|求一个|求几个|求带|求渠道|找渠道|"
+    r"(?:求个|求一个|求几个)(?!\s*(?:[^\n，。,.!！?？号]{0,10}?(?:链接|连接|公告|地址|网址|文档|教程|脚本|插件|软件|工具|群|频道|方法|思路|代码|安装包|下载地址)))|求带|求渠道|找渠道|"
     r"哪里买|在哪买|去哪买|哪儿买|哪有卖|哪里有卖|哪里有号|怎么买|咋买|如何买|如何购买|怎么购买|"
     r"谁卖|谁出|谁在出|谁有卖|有人出|有人卖|有出的吗|有卖的吗|还出吗|还有号吗|有号吗|有货吗|"
     r"蹲一个|蹲个|等一个|求推荐[^\n]{0,6}号商|找[^\n]{0,6}号商|有没有[^\n]{0,6}号商|"
@@ -370,10 +407,10 @@ BUY_EXPLICIT_TERMS = (
 
 # 需搭配交易标的词（ACCOUNT_TERMS）且排除普通讨论后才算求购的弱意向词
 BUY_SOFT_TERMS = (
-    r"(?<!不要)(?<!只要)(?<!快要)要|"
+    r"(?<!不要)(?<!只要)(?<!快要)(?<!需)要|"
     r"(?<!收不到)(?<!收到)(?<!查收)(?<!接收)(?<!回收)收(?![不到])|"
     r"求(?!问|助|教|教程|脚本|方法|大佬|指教|科普|解释|证)|"
-    r"买|想(?!问|知道|不通)|需要|缺|蹲|找|有没有|谁有|有吗|哪里有|哪有|还有吗|来个"
+    r"买(?!了|过|完|到|错|贵|亏|的(?!话))|想(?!问|知道|不通)|(?<!不)需要(?!\s*(?:高速|响应|注意|重启|更新|升级|自己|手动|登录|绑定|认证|等待|时间|配置|部署|用到))|缺|蹲|找|有没有|谁有|有吗|哪里有|哪有|还有吗|来个"
 )
 
 # 高置信出售词
@@ -611,6 +648,7 @@ async def _scan_account(
         chats_scanned = 0
         msgs_scanned = 0
         live_ids: set[int] = set()
+        blocked_ids, blocked_usernames = load_blocked_senders(db)
         async for d in client.iter_dialogs():
             ent = d.entity
             if not d.is_group or getattr(ent, "bot", False) or getattr(ent, "deleted", False):
@@ -690,6 +728,8 @@ async def _scan_account(
                         x for x in [getattr(sender, "first_name", None), getattr(sender, "last_name", None)] if x
                     )
                     sender_username = getattr(sender, "username", None) or ""
+                if is_sender_blocked(blocked_ids, blocked_usernames, sender_id, sender_username):
+                    continue
                 ts = int(m.date.timestamp()) if m.date else now
                 c = {
                     "level": level,
@@ -809,38 +849,66 @@ def build_digest(db: sqlite3.Connection, hours: float = 24, cfg: dict | None = N
     label = intent_label(cfg)
     now = int(time.time())
     cutoff = now - int(hours * 3600)
-    rows = db.execute(
-        "SELECT level,date,chat_title,sender_name,sender_username,text,link FROM candidates WHERE date>=? ORDER BY date",
+    blocked_ids, blocked_usernames = load_blocked_senders(db)
+    raw_rows = db.execute(
+        "SELECT level,date,chat_title,COALESCE(sender_id,0),sender_name,sender_username,text,link FROM candidates WHERE date>=? ORDER BY date",
         (cutoff,),
     ).fetchall()
+    rows = [
+        (r[0], r[1], r[2], r[4], r[5], r[6], r[7])
+        for r in raw_rows
+        if not is_sender_blocked(blocked_ids, blocked_usernames, r[3] or 0, r[5] or "")
+    ]
     strong = sum(1 for r in rows if r[0] == "strong")
     weak = len(rows) - strong
     scans = db.execute("SELECT COALESCE(SUM(msgs),0), COALESCE(SUM(chats),0), COUNT(*) FROM scans WHERE ts>=?",
                        (cutoff,)).fetchone()
     last_ok = meta_get(db, "last_ok_at", "")
     chats_total = db.execute("SELECT COUNT(*) FROM chats").fetchone()[0]
-    head = f"【{label} · 近 {int(hours)} 小时】"
-    lines = [head]
-    lines.append(f"监听群组 {chats_total} 个，期间扫描新消息 {scans[0]} 条，命中候选 {len(rows)} 条（强 {strong} / 弱 {weak}）。")
+    sep = "────────────"
+    head = f"{label} · 近 {int(hours)} 小时汇总"
+    lines = [
+        head,
+        sep,
+        f"监听群组：{chats_total} 个",
+        f"扫描消息：{scans[0]} 条",
+        f"命中候选：{len(rows)} 条（强 {strong} / 弱 {weak}）",
+    ]
     if last_ok:
-        lines.append(f"最后成功扫描：{datetime.fromtimestamp(int(last_ok), CST).strftime('%Y-%m-%d %H:%M')}")
+        lines.append(f"最后扫描：{datetime.fromtimestamp(int(last_ok), CST).strftime('%Y-%m-%d %H:%M')}")
     else:
-        lines.append("尚未成功扫描过：Telegram 会话可能还没登录。")
+        lines.append("最后扫描：尚未成功扫描（Telegram 会话可能未登录）")
+    lines.append(sep)
     if not rows:
+        lines.append("")
         lines.append("这段时间没有发现新的相关意向消息。")
     else:
-        lines.append("")
+        multi = len(rows) > 1
         for i, (level, date, title, sname, suser, text, link) in enumerate(rows[:30], 1):
-            lv = "强" if level == "strong" else "弱"
-            who = sname or ""
-            if suser:
-                who = f"{who}(@{suser})" if who else f"@{suser}"
-            lines.append(f"{i}. [{lv}] {fmt_time(date)} {title} {who}")
-            lines.append(f"   {one_line(text)[:300]}")
+            if i > 1:
+                lines.append("")
+                lines.append(sep)
+            lv = "强意向" if level == "strong" else "弱意向"
+            prefix = f"#{i} " if multi else ""
+            who_parts = []
+            if (sname or "").strip():
+                who_parts.append(sname.strip())
+            if (suser or "").strip():
+                who_parts.append(f"@{suser.strip().lstrip('@')}")
+            who = " · ".join(who_parts)
+            lines.append("")
+            lines.append(f"{prefix}【{lv}】{fmt_time(date)}")
+            if title:
+                lines.append(f"群组：{title}")
+            if who:
+                lines.append(f"用户：{who}")
+            body = one_line(text)[:300]
+            lines.append(f"内容：\n> {body}" if body else "内容：（无文本）")
             if link:
-                lines.append(f"   {link}")
+                lines.append(f"原消息：{link}")
         if len(rows) > 30:
-            lines.append(f"...另有 {len(rows) - 30} 条，见 data/state.db")
+            lines.append("")
+            lines.append(f"…另有 {len(rows) - 30} 条，请在后台或 data/state.db 查看")
     return "\n".join(lines)
 
 

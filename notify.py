@@ -648,31 +648,274 @@ def notify_all(cfg: dict, text: str, kind: str = "alert", title: str = "") -> li
     return out
 
 
-def format_alert(candidates: list[dict], max_text: int = 400) -> str:
+TEMPLATE_PRESETS: list[dict] = [
+    {
+        "id": "detail",
+        "label": "标准详情",
+        "description": "字段分行、结构清晰，适合全渠道阅读。",
+    },
+    {
+        "id": "compact",
+        "label": "精简紧凑",
+        "description": "每条两行，信息密度高，适合手机锁屏 / Bark。",
+    },
+    {
+        "id": "emoji",
+        "label": "醒目图标",
+        "description": "带轻图标分隔，适合 Telegram / 飞书 / 钉钉。",
+    },
+    {
+        "id": "custom",
+        "label": "自定义模板",
+        "description": "自由编排抬头和单条格式，支持占位符。",
+    },
+]
+
+TEMPLATE_PRESET_IDS = {p["id"] for p in TEMPLATE_PRESETS}
+
+TEMPLATE_VARS: list[dict] = [
+    {"key": "{index}", "label": "序号"},
+    {"key": "{level}", "label": "强 / 弱"},
+    {"key": "{level_tag}", "label": "强意向 / 弱意向"},
+    {"key": "{time}", "label": "时间"},
+    {"key": "{chat}", "label": "群组名"},
+    {"key": "{sender}", "label": "发送人组合"},
+    {"key": "{sender_name}", "label": "昵称"},
+    {"key": "{sender_username}", "label": "@用户名"},
+    {"key": "{sender_id}", "label": "用户 ID"},
+    {"key": "{text}", "label": "消息正文"},
+    {"key": "{link}", "label": "原消息链接"},
+    {"key": "{dm_link}", "label": "私聊链接"},
+    {"key": "{pattern}", "label": "命中规则"},
+]
+
+DEFAULT_CUSTOM_HEADER = "群消息命中 · {count} 条{summary}"
+DEFAULT_CUSTOM_ITEM = (
+    "[{level}] {time} · {chat}\n"
+    "用户：{sender}\n"
+    "内容：{text}\n"
+    "原消息：{link}\n"
+    "去私聊：{dm_link}"
+)
+
+
+def template_meta() -> dict:
+    return {
+        "presets": list(TEMPLATE_PRESETS),
+        "vars": list(TEMPLATE_VARS),
+        "default_custom_header": DEFAULT_CUSTOM_HEADER,
+        "default_custom_item": DEFAULT_CUSTOM_ITEM,
+    }
+
+
+def normalize_template(raw) -> dict:
+    tpl = raw if isinstance(raw, dict) else {}
+    preset = str(tpl.get("preset") or "detail").strip()
+    if preset not in TEMPLATE_PRESET_IDS:
+        preset = "detail"
+    custom_header = str(tpl.get("custom_header") if tpl.get("custom_header") is not None else DEFAULT_CUSTOM_HEADER)
+    custom_item = str(tpl.get("custom_item") if tpl.get("custom_item") is not None else DEFAULT_CUSTOM_ITEM)
+    if len(custom_header) > 300:
+        custom_header = custom_header[:300]
+    if len(custom_item) > 2000:
+        custom_item = custom_item[:2000]
+    return {
+        "preset": preset,
+        "custom_header": custom_header,
+        "custom_item": custom_item,
+    }
+
+
+class _SafeDict(dict):
+    def __missing__(self, key: str) -> str:
+        return "{" + key + "}"
+
+
+def _safe_render(tpl: str, mapping: dict) -> str:
+    return str(tpl or "").format_map(_SafeDict(mapping))
+
+
+def sample_candidates() -> list[dict]:
+    now = int(time.time())
+    return [
+        {
+            "level": "strong",
+            "date": now - 180,
+            "msg_id": 123,
+            "chat_title": "某交流群",
+            "sender_name": "张三",
+            "sender_username": "zhangsan",
+            "sender_id": 123456789,
+            "text": "有人出 xx 吗？我急需一个",
+            "link": "https://t.me/example_group/123",
+            "pattern": "求购/出",
+        },
+        {
+            "level": "weak",
+            "date": now - 60,
+            "msg_id": 456,
+            "chat_title": "另一个群",
+            "sender_name": "李四",
+            "sender_username": "",
+            "sender_id": 987654321,
+            "text": "请问哪里有 xx 渠道？",
+            "link": "https://t.me/another_group/456",
+            "pattern": "哪里有",
+        },
+    ]
+
+
+def _fmt_sender(name: str, username: str, sender_id: int | str = 0) -> str:
+    parts = []
+    clean_name = str(name or "").strip()
+    clean_user = str(username or "").strip().lstrip("@")
+    if clean_name:
+        parts.append(clean_name)
+    if clean_user:
+        parts.append(f"@{clean_user}")
+    if sender_id:
+        parts.append(f"ID {sender_id}")
+    return " · ".join(parts)
+
+
+def format_alert(candidates: list[dict], max_text: int = 400, template: dict | None = None) -> str:
+    tpl = normalize_template(template)
+    preset = tpl["preset"]
     ordered = sorted(candidates, key=lambda c: (c.get("date") or 0, c.get("msg_id") or 0))
-    lines = [f"【群消息命中 · {len(ordered)} 条新消息】"]
+    strong = sum(1 for c in ordered if c.get("level") == "strong")
+    weak = len(ordered) - strong
+    stat_parts = []
+    if strong:
+        stat_parts.append(f"强 {strong}")
+    if weak:
+        stat_parts.append(f"弱 {weak}")
+    summary = f"（{' / '.join(stat_parts)}）" if stat_parts else ""
+    sep = "────────────"
+    multi = len(ordered) > 1
+
+    if preset == "compact":
+        lines = [f"群消息命中 · {len(ordered)} 条{summary}"]
+        for i, c in enumerate(ordered, 1):
+            lvl = "强" if c.get("level") == "strong" else "弱"
+            ts = watch.fmt_time(int(c.get("date") or time.time()))
+            chat_title = str(c.get("chat_title") or "").strip()
+            username = str(c.get("sender_username") or "").strip().lstrip("@")
+            name = str(c.get("sender_name") or "").strip()
+            who = f"{name}(@{username})" if (name and username) else (f"@{username}" if username else name or (f"ID {c['sender_id']}" if c.get("sender_id") else ""))
+            meta = " · ".join(x for x in [chat_title, who, ts] if x)
+            body = watch.one_line(str(c.get("text") or ""))[:max_text] or "（无文本）"
+            link = str(c.get("link") or "").strip()
+            prefix = f"{i}. " if multi else ""
+            lines.append("")
+            lines.append(f"{prefix}[{lvl}] {meta}")
+            lines.append(f"{body} → {link}" if link else body)
+        return "\n".join(lines)
+
+    if preset == "custom":
+        header_tpl = tpl["custom_header"].strip()
+        item_tpl = tpl["custom_item"].strip() or DEFAULT_CUSTOM_ITEM
+        lines = []
+        if header_tpl:
+            lines.append(_safe_render(header_tpl, {
+                "count": len(ordered),
+                "strong": strong,
+                "weak": weak,
+                "summary": summary,
+            }))
+            lines.append(sep)
+        for i, c in enumerate(ordered, 1):
+            if i > 1:
+                lines.append("")
+                lines.append(sep)
+            is_strong = c.get("level") == "strong"
+            username = str(c.get("sender_username") or "").strip().lstrip("@")
+            sender_id = c.get("sender_id") or 0
+            dm_link = f"https://t.me/{username}" if username else (f"tg://user?id={sender_id}" if sender_id else "")
+            rendered = _safe_render(item_tpl, {
+                "index": i,
+                "level": "强" if is_strong else "弱",
+                "level_tag": "强意向" if is_strong else "弱意向",
+                "time": watch.fmt_time(int(c.get("date") or time.time())),
+                "chat": str(c.get("chat_title") or "").strip(),
+                "sender": _fmt_sender(c.get("sender_name") or "", username, sender_id),
+                "sender_name": str(c.get("sender_name") or "").strip(),
+                "sender_username": f"@{username}" if username else "",
+                "sender_id": str(sender_id) if sender_id else "",
+                "text": watch.one_line(str(c.get("text") or ""))[:max_text] or "（无文本）",
+                "link": str(c.get("link") or "").strip(),
+                "dm_link": dm_link,
+                "pattern": str(c.get("pattern") or "").strip(),
+            })
+            # 去掉因占位符为空而产生的纯标签空行
+            if lines:
+                lines.append("")
+            lines.append(rendered)
+        return "\n".join(lines).strip()
+
+    if preset == "emoji":
+        lines = [f"🔔 群消息命中 · {len(ordered)} 条{summary}", sep]
+        for i, c in enumerate(ordered, 1):
+            if i > 1:
+                lines.append("")
+                lines.append(sep)
+            is_strong = c.get("level") == "strong"
+            lvl_icon = "🔥" if is_strong else "👀"
+            lvl = "强意向" if is_strong else "弱意向"
+            prefix = f"#{i} " if multi else ""
+            ts = watch.fmt_time(int(c.get("date") or time.time()))
+            lines.append("")
+            lines.append(f"{prefix}{lvl_icon} {lvl} · {ts}")
+            chat_title = str(c.get("chat_title") or "").strip()
+            if chat_title:
+                lines.append(f"👥 {chat_title}")
+            sender = _fmt_sender(c.get("sender_name") or "", c.get("sender_username") or "", c.get("sender_id") or 0)
+            if sender:
+                lines.append(f"👤 {sender}")
+            body = watch.one_line(str(c.get("text") or ""))[:max_text]
+            lines.append(f"💬 {body}" if body else "💬 （无文本）")
+            if c.get("link"):
+                lines.append(f"🔗 {c['link']}")
+            username = str(c.get("sender_username") or "").strip().lstrip("@")
+            if username:
+                lines.append(f"✉️ https://t.me/{username}")
+            elif c.get("sender_id"):
+                lines.append(f"✉️ tg://user?id={c['sender_id']}")
+        return "\n".join(lines)
+
+    # 默认 detail：标准详情
+    lines = [f"群消息命中 · {len(ordered)} 条{summary}", sep]
     for i, c in enumerate(ordered, 1):
-        lvl = "强" if c.get("level") == "strong" else "弱"
-        sender = c.get("sender_name") or ""
-        if c.get("sender_username"):
-            sender = f"{sender}(@{c['sender_username']})" if sender else f"@{c['sender_username']}"
-        if c.get("sender_id"):
-            sender = f"{sender} ID:{c['sender_id']}" if sender else f"ID:{c['sender_id']}"
-        meta = [f"{i}. [{lvl}]", watch.fmt_time(int(c.get("date") or time.time())), str(c.get("chat_title") or "")]
-        if sender:
-            meta.append(sender)
+        if i > 1:
+            lines.append("")
+            lines.append(sep)
+        lvl = "强意向" if c.get("level") == "strong" else "弱意向"
+        prefix = f"#{i} " if multi else ""
+        ts = watch.fmt_time(int(c.get("date") or time.time()))
         lines.append("")
-        lines.append(" ".join(x for x in meta if x))
-        lines.append(watch.one_line(str(c.get("text") or ""))[:max_text])
+        lines.append(f"{prefix}【{lvl}】{ts}")
+        chat_title = str(c.get("chat_title") or "").strip()
+        if chat_title:
+            lines.append(f"群组：{chat_title}")
+        sender = _fmt_sender(c.get("sender_name") or "", c.get("sender_username") or "", c.get("sender_id") or 0)
+        if sender:
+            lines.append(f"用户：{sender}")
+        body = watch.one_line(str(c.get("text") or ""))[:max_text]
+        lines.append(f"内容：\n> {body}" if body else "内容：（无文本）")
         if c.get("link"):
-            lines.append(str(c["link"]))
-        if c.get("sender_username"):
-            lines.append(f"私聊: https://t.me/{c['sender_username']}")
+            lines.append(f"原消息：{c['link']}")
+        username = str(c.get("sender_username") or "").strip().lstrip("@")
+        if username:
+            lines.append(f"去私聊：https://t.me/{username}")
         elif c.get("sender_id"):
-            lines.append(f"私聊: tg://user?id={c['sender_id']}")
+            lines.append(f"去私聊：tg://user?id={c['sender_id']}")
     return "\n".join(lines)
 
 
 def test_message() -> str:
     now = datetime.now(watch.CST).strftime("%Y-%m-%d %H:%M:%S")
-    return f"【tg-24h-watch】通知渠道测试\n{now}\n如果你收到这条消息，说明该通知渠道已经接通。"
+    return (
+        "tg-24h-watch 通知测试\n"
+        "────────────\n"
+        f"发送时间：{now}\n"
+        "状态：渠道连接正常，后续命中消息将按此渠道推送。"
+    )

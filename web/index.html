@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>tg-24h-watch · 群消息监听</title>
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23171717'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='system-ui,sans-serif' font-size='14' font-weight='700' fill='%23ffffff'%3ETG%3C/text%3E%3C/svg%3E">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='8' y1='4' x2='56' y2='60' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0%25' stop-color='%2334B8F5'/%3E%3Cstop offset='55%25' stop-color='%23229ED9'/%3E%3Cstop offset='100%25' stop-color='%231976D2'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='2' y='2' width='60' height='60' rx='16' fill='url(%23g)'/%3E%3Cpath d='M41.8 14.0A8.5 8.5 0 0 1 49.7 21.9' fill='none' stroke='%23fff' stroke-width='3.2' stroke-linecap='round' opacity='0.95'/%3E%3Cpath d='M42.2 7.7A14.8 14.8 0 0 1 56.0 21.5' fill='none' stroke='%23fff' stroke-width='2.8' stroke-linecap='round' opacity='0.58'/%3E%3Cg transform='translate(5.5 15.5) scale(1.62)'%3E%3Cpath d='M21.05 4.24c.28-.14.58-.17.85-.06.32.12.56.39.66.72.07.25.09.61.02 1.07l-2.66 13.07c-.18.89-.69 1.11-1.39.69l-3.85-2.84-1.86 1.8c-.21.21-.39.39-.79.39l.27-3.93 7.15-6.46c.31-.28-.07-.43-.48-.16l-8.84 5.57-3.81-1.19c-.83-.26-.84-.83.17-1.23l14.9-5.74c.23-.09.45-.18.66-.27z' fill='%23fff'/%3E%3Cpath d='M12.02 19.08l.27-3.93 2.52 1.86-1.86 1.8c-.21.21-.39.39-.79.39z' fill='%23B8E0FA'/%3E%3C/g%3E%3C/svg%3E">
 <style>
   :root {
     --zen-primary: #3080ff;
@@ -139,17 +139,17 @@
     margin-bottom: 10px;
   }
   .brand-mark {
-    width: 22px;
-    height: 22px;
-    border-radius: var(--zen-radius);
-    background: var(--zen-fg);
-    color: var(--zen-surface);
-    display: grid;
-    place-items: center;
-    font-weight: 700;
-    font-size: 12px;
-    letter-spacing: -0.04em;
+    width: 26px;
+    height: 26px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
     flex-shrink: 0;
+  }
+  .brand-mark svg {
+    width: 26px;
+    height: 26px;
+    display: block;
   }
   .brand-name {
     font-size: 15px;
@@ -630,6 +630,34 @@
     font-size: 12px;
     color: var(--zen-fg-muted);
   }
+  .queue-block-btn {
+    margin-left: auto;
+    padding: 1px 7px;
+    border-radius: var(--zen-radius-sm, 6px);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--zen-fg-muted);
+    font-size: 12px;
+    line-height: 1.5;
+    cursor: pointer;
+    opacity: 0.72;
+    transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+  }
+  .queue-row:hover .queue-block-btn,
+  .queue-row.active .queue-block-btn,
+  .queue-block-btn:focus-visible {
+    opacity: 1;
+  }
+  .queue-block-btn:hover {
+    color: var(--zen-error-fg);
+    background: var(--zen-error-bg);
+    border-color: color-mix(in srgb, var(--zen-error-fg) 25%, transparent);
+  }
+  .queue-block-btn.is-blocked {
+    color: var(--zen-error-fg);
+    opacity: 1;
+    cursor: default;
+  }
 
   .tag {
     display: inline-flex;
@@ -966,6 +994,19 @@
   }
 
   /* Toast 对称入场与退场 */
+  .dirty-hint {
+    font-size: 12px;
+    color: var(--zen-warning-fg);
+    font-weight: 500;
+    opacity: 0;
+    transform: translateY(2px);
+    transition: opacity 150ms var(--zen-ease), transform 150ms var(--zen-ease);
+    pointer-events: none;
+  }
+  .dirty-hint.show {
+    opacity: 1;
+    transform: translateY(0);
+  }
   .toast-wrap {
     position: fixed;
     right: 20px;
@@ -1114,7 +1155,30 @@
 
   <aside class="sidebar" id="sidebar" aria-label="主导航">
     <div class="brand">
-      <div class="brand-mark">TG</div>
+      <div class="brand-mark" aria-hidden="true">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+          <defs>
+            <linearGradient id="tgWatchBg" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#34B8F5"/>
+              <stop offset="55%" stop-color="#229ED9"/>
+              <stop offset="100%" stop-color="#1976D2"/>
+            </linearGradient>
+            <radialGradient id="tgRadarGlow" cx="41" cy="22" r="24" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.28"/>
+              <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+            </radialGradient>
+          </defs>
+          <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#tgWatchBg)"/>
+          <circle cx="41" cy="22" r="24" fill="url(#tgRadarGlow)"/>
+          <path d="M41.8 14.0A8.5 8.5 0 0 1 49.7 21.9" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round" opacity="0.92"/>
+          <path d="M42.2 7.7A14.8 14.8 0 0 1 56.0 21.5" fill="none" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" opacity="0.54"/>
+          <g transform="translate(5.5 15.5) scale(1.62)">
+            <path d="M21.05 4.24c.28-.14.58-.17.85-.06.32.12.56.39.66.72.07.25.09.61.02 1.07l-2.66 13.07c-.18.89-.69 1.11-1.39.69l-3.85-2.84-1.86 1.8c-.21.21-.39.39-.79.39l.27-3.93 7.15-6.46c.31-.28-.07-.43-.48-.16l-8.84 5.57-3.81-1.19c-.83-.26-.84-.83.17-1.23l14.9-5.74c.23-.09.45-.18.66-.27z" fill="#FFFFFF"/>
+            <path d="M12.02 19.08l.27-3.93 2.52 1.86-1.86 1.8c-.21.21-.39.39-.79.39z" fill="#B8E0FA"/>
+            <path d="M12.29 15.15l7.15-6.46c.31-.28-.07-.43-.48-.16l-8.84 5.57 2.17 1.05z" fill="#E3F2FD"/>
+          </g>
+        </svg>
+      </div>
       <div class="brand-name">tg-24h-watch</div>
     </div>
 
@@ -1166,6 +1230,13 @@
           <span id="themeLabel">浅色</span>
         </button>
       </div>
+      <div class="theme-row">
+        <span style="font-size:12px;color:var(--zen-fg-muted)">仓库</span>
+        <a class="theme-btn" href="https://github.com/hey-yx/tg-24h-watch" target="_blank" rel="noopener noreferrer" aria-label="打开 GitHub 仓库" style="text-decoration:none">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.1.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.58.24 2.75.12 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.38-5.25 5.67.41.35.78 1.05.78 2.12 0 1.53-.01 2.77-.01 3.14 0 .31.21.67.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>
+          <span>GitHub</span>
+        </a>
+      </div>
     </div>
   </aside>
 
@@ -1208,6 +1279,7 @@ const STATE = {
   view: "hits",
   data: null,
   hits: [],
+  blacklist: [],
   hitsFilter: "all",
   hitsBatchMode: false,
   selectedHitIds: new Set(),
@@ -1256,6 +1328,28 @@ function toast(msg, isErr = false) {
     el.classList.remove("show");
     setTimeout(() => el.remove(), 260);
   }, 2800);
+}
+
+function bindDirtyState(container, saveBtn, hintEl, opts = {}) {
+  if (!container || !saveBtn) return () => {};
+  const ignoreSel = opts.ignore || "";
+  const readSnapshot = () => {
+    const els = Array.from(container.querySelectorAll("input, select, textarea"))
+      .filter((el) => el.id && (!ignoreSel || !el.matches(ignoreSel)));
+    return els.map((el) => el.type === "checkbox" || el.type === "radio" ? (el.checked ? "1" : "0") : el.value).join("\x00");
+  };
+  let baseline = readSnapshot();
+  const update = () => {
+    const dirty = readSnapshot() !== baseline;
+    if (hintEl) hintEl.classList.toggle("show", dirty);
+    if (opts.promotePrimary) saveBtn.classList.toggle("btn-primary", dirty);
+  };
+  container.addEventListener("input", update);
+  container.addEventListener("change", update);
+  return () => {
+    baseline = readSnapshot();
+    update();
+  };
 }
 
 async function api(url, opts = {}) {
@@ -1377,14 +1471,16 @@ $("#tgStatusPill").addEventListener("click", () => switchView("account"));
 
 /* 加载全量状态 */
 async function loadState() {
-  const [state, hits, groups] = await Promise.all([
+  const [state, hits, groups, blacklist] = await Promise.all([
     api("/api/state"),
     api("/api/hits?limit=60"),
     api("/api/groups?q=" + encodeURIComponent(STATE.groupQuery)),
+    api("/api/blacklist"),
   ]);
   STATE.data = state;
   STATE.hits = hits;
   STATE.groups = groups;
+  STATE.blacklist = Array.isArray(blacklist) ? blacklist : [];
   if (!STATE.selectedHitId && hits.length) {
     STATE.selectedHitId = hits[0].id;
   }
@@ -1565,9 +1661,177 @@ function openClearHitsModal() {
   };
 }
 
+function fmtSenderLabel(item) {
+  const name = (item.sender_name || "").trim();
+  const uname = (item.sender_username || "").trim().replace(/^@+/, "");
+  const sid = Number(item.sender_id || 0);
+  if (name && uname) return `${name} (@${uname})`;
+  if (name && sid) return `${name} (ID: ${sid})`;
+  if (uname) return `@${uname}`;
+  if (sid) return `ID: ${sid}`;
+  return name || "群成员";
+}
+
+function canBlockSender(item) {
+  return Boolean(Number(item && item.sender_id) > 0 || (item && String(item.sender_username || "").trim()));
+}
+
+function openBlockSenderModal(hit) {
+  if (!canBlockSender(hit)) {
+    toast("该发送人缺少 ID 与 @用户名，无法加入黑名单", true);
+    return;
+  }
+  const label = fmtSenderLabel(hit);
+  openModal({
+    title: "屏蔽发送人",
+    bodyHtml: `
+      <div style="display:flex;flex-direction:column;gap:12px">
+        <p style="margin:0;color:var(--zen-fg-muted);font-size:13px">
+          将 <strong>${esc(label)}</strong> 加入黑名单后，此人后续消息将不再进入命中队列，也不会触发通知和汇总。
+        </p>
+        <label class="checkbox-wrap" style="font-size:13px">
+          <input type="checkbox" id="blockRemoveExisting" checked>
+          <span class="checkbox-box"><svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg></span>
+          <span>同时删除此人已有的命中记录</span>
+        </label>
+      </div>
+    `,
+    footHtml: `
+      <button class="btn" id="blockSenderCancel">取消</button>
+      <button class="btn btn-danger" id="blockSenderConfirm">加入黑名单</button>
+    `,
+  });
+  $("#blockSenderCancel").onclick = closeModal;
+  $("#blockSenderConfirm").onclick = async () => {
+    const btn = $("#blockSenderConfirm");
+    btn.disabled = true;
+    const remove_existing = $("#blockRemoveExisting").checked;
+    try {
+      const res = await api("/api/blacklist/add", {
+        method: "POST",
+        body: JSON.stringify({
+          sender_id: hit.sender_id || 0,
+          sender_username: hit.sender_username || "",
+          sender_name: hit.sender_name || "",
+          remove_existing,
+        }),
+      });
+      closeModal();
+      const extra = res.deleted ? `，已清理 ${res.deleted} 条记录` : "";
+      toast(res.already_blocked ? `已在黑名单中${extra}` : `已屏蔽 ${label}${extra}`);
+      await loadState();
+      renderView();
+    } catch (e) {
+      toast(e.message, true);
+      btn.disabled = false;
+    }
+  };
+}
+
+async function unblockSender(payload, label = "该发送人") {
+  try {
+    await api("/api/blacklist/remove", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    toast(`已解除屏蔽 ${label}`);
+    await loadState();
+    renderView();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+function buildBlacklistRowsHtml(items) {
+  if (!items.length) {
+    return `<div class="empty-box" style="padding:20px 16px"><div class="empty-title">暂无黑名单记录</div><div class="empty-desc">可在命中队列中点击「屏蔽」快捷添加，或在上方手动输入 ID / @用户名。</div></div>`;
+  }
+  return `
+    <div style="display:flex;flex-direction:column;gap:8px;max-height:320px;overflow-y:auto">
+      ${items.map((item) => `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border:1px solid var(--zen-border-muted);border-radius:var(--zen-radius-md,8px);background:var(--zen-surface-raised)">
+          <div style="min-width:0;display:flex;flex-direction:column;gap:2px">
+            <div style="font-size:13px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(fmtSenderLabel(item))}</div>
+            <div style="font-size:12px;color:var(--zen-fg-muted);display:flex;gap:10px;flex-wrap:wrap">
+              ${item.sender_id ? `<span>ID: ${item.sender_id}</span>` : ""}
+              ${item.sender_username ? `<span>@${esc(item.sender_username)}</span>` : ""}
+              ${item.created_at ? `<span>添加于 ${fmtTs(item.created_at)}</span>` : ""}
+            </div>
+          </div>
+          <button class="btn btn-sm" data-unblock-id="${item.id}" data-unblock-label="${esc(fmtSenderLabel(item))}">解除屏蔽</button>
+        </div>
+      `).join("")}
+    </div>
+  `;
+}
+
+function openBlacklistModal() {
+  const render = () => {
+    openModal({
+      title: `发送人黑名单 (${STATE.blacklist.length})`,
+      bodyHtml: `
+        <div style="display:flex;flex-direction:column;gap:14px">
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <input class="input" id="blInput" style="flex:1;min-width:180px" placeholder="输入用户数字 ID 或 @用户名">
+            <button class="btn btn-primary" id="blAddBtn">添加</button>
+          </div>
+          <div id="blListWrap">${buildBlacklistRowsHtml(STATE.blacklist)}</div>
+        </div>
+      `,
+      footHtml: `<button class="btn" id="blCloseBtn">关闭</button>`,
+    });
+    $("#blCloseBtn").onclick = closeModal;
+    const doAdd = async () => {
+      const raw = $("#blInput").value.trim();
+      if (!raw) {
+        toast("请输入用户数字 ID 或 @用户名", true);
+        return;
+      }
+      const isId = /^\d+$/.test(raw);
+      const payload = isId
+        ? { sender_id: Number(raw), remove_existing: true }
+        : { sender_username: raw.replace(/^@+/, ""), remove_existing: true };
+      const btn = $("#blAddBtn");
+      btn.disabled = true;
+      try {
+        const res = await api("/api/blacklist/add", { method: "POST", body: JSON.stringify(payload) });
+        const extra = res.deleted ? `，已清理 ${res.deleted} 条记录` : "";
+        toast(res.already_blocked ? `已在黑名单中${extra}` : `已加入黑名单${extra}`);
+        await loadState();
+        renderView();
+        render();
+      } catch (e) {
+        toast(e.message, true);
+        btn.disabled = false;
+      }
+    };
+    $("#blAddBtn").onclick = doAdd;
+    $("#blInput").onkeydown = (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        doAdd();
+      }
+    };
+    $$("[data-unblock-id]", $("#blListWrap")).forEach((b) => {
+      b.onclick = async () => {
+        b.disabled = true;
+        await unblockSender({ id: Number(b.dataset.unblockId) }, b.dataset.unblockLabel);
+        render();
+      };
+    });
+  };
+  render();
+}
+
 /* 1. 命中队列（内联指标带 + 双栏分诊队列） */
 function renderHitsView(actions, mount) {
   const d = STATE.data;
+  const blBtn = document.createElement("button");
+  blBtn.className = "btn";
+  blBtn.textContent = `黑名单 (${STATE.blacklist.length})`;
+  blBtn.onclick = openBlacklistModal;
+  actions.appendChild(blBtn);
+
   const clearBtn = document.createElement("button");
   clearBtn.className = "btn btn-danger";
   clearBtn.textContent = "清理记录";
@@ -1619,7 +1883,12 @@ function renderHitsView(actions, mount) {
           <div class="queue-snippet">${esc(h.text || "")}</div>
           <div class="queue-meta">
             <span class="tag ${h.level === "strong" ? "tag-strong" : "tag-weak"}">${h.level === "strong" ? "强意向" : "弱意向"}</span>
-            <span>${esc(h.sender_name || (h.sender_username ? "@" + h.sender_username : "群成员"))}</span>
+            <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(h.sender_name || (h.sender_username ? "@" + h.sender_username : "群成员"))}</span>
+            ${canBlockSender(h) ? (
+              h.is_blocked
+                ? `<span class="queue-block-btn is-blocked" title="该发送人已在黑名单中">已屏蔽</span>`
+                : `<button type="button" class="queue-block-btn" data-block-hit-id="${h.id}" title="将该发送人加入黑名单">屏蔽</button>`
+            ) : ""}
           </div>
         </div>
       `;
@@ -1649,6 +1918,11 @@ function renderHitsView(actions, mount) {
           ${selected.sender_id ? `<code style="font-size:12px;padding:1px 6px;border-radius:4px;background:var(--zen-surface-2)">ID: ${selected.sender_id}</code>` : ""}
           ${selected.sender_id ? `<button class="btn btn-sm" id="copySenderIdBtn" title="复制发送人数字 ID">复制 ID</button>` : ""}
           ${(selected.sender_username || selected.sender_id) ? `<button class="btn btn-sm" id="openDmBtn" title="通过配置的客户端打开私聊">打开私聊</button>` : ""}
+          ${canBlockSender(selected) ? (
+            selected.is_blocked
+              ? `<button class="btn btn-sm" id="unblockSenderBtn" title="将此人移出黑名单">解除屏蔽</button>`
+              : `<button class="btn btn-sm btn-danger" id="blockSenderBtn" title="屏蔽此发送人，后续不再接收其消息">屏蔽此人</button>`
+          ) : ""}
         </div>
         <div class="kv-k">消息时间</div>
         <div class="kv-v">${fmtTs(selected.date)}</div>
@@ -1784,6 +2058,23 @@ function renderHitsView(actions, mount) {
       }
     };
   }
+  $$("[data-block-hit-id]", mount).forEach((b) => {
+    b.onclick = (e) => {
+      e.stopPropagation();
+      const id = Number(b.dataset.blockHitId);
+      const hit = STATE.hits.find((x) => x.id === id);
+      if (hit) openBlockSenderModal(hit);
+    };
+  });
+  if ($("#blockSenderBtn", mount) && selected) {
+    $("#blockSenderBtn", mount).onclick = () => openBlockSenderModal(selected);
+  }
+  if ($("#unblockSenderBtn", mount) && selected) {
+    $("#unblockSenderBtn", mount).onclick = () => unblockSender(
+      { sender_id: selected.sender_id || 0, sender_username: selected.sender_username || "" },
+      fmtSenderLabel(selected),
+    );
+  }
   if ($("#copySenderIdBtn", mount) && selected && selected.sender_id) {
     $("#copySenderIdBtn", mount).onclick = (e) => copyText(String(selected.sender_id), e.currentTarget);
   }
@@ -1810,6 +2101,10 @@ function renderHitsView(actions, mount) {
 function renderRulesView(actions, mount) {
   const intent = STATE.data.intent || {};
   const dirs = new Set(intent.directions || ["buy"]);
+  const rulesHint = document.createElement("span");
+  rulesHint.className = "dirty-hint";
+  rulesHint.textContent = "有未保存更改，请点击保存";
+  actions.appendChild(rulesHint);
   const saveBtn = document.createElement("button");
   saveBtn.className = "btn btn-primary";
   saveBtn.textContent = "保存规则";
@@ -1858,11 +2153,31 @@ function renderRulesView(actions, mount) {
       </div>
 
       <div class="section-block">
+        <div class="section-head">
+          <div>
+            <h2 class="section-title">发送人黑名单 (${STATE.blacklist.length})</h2>
+            <p class="section-desc">黑名单内发送人的消息将直接跳过，不入队列、不触发通知和汇总。</p>
+          </div>
+          <button type="button" class="btn btn-sm" id="manageBlacklistBtn">管理黑名单</button>
+        </div>
+        ${STATE.blacklist.length ? buildBlacklistRowsHtml(STATE.blacklist) : `<p style="margin:0;color:var(--zen-fg-muted);font-size:13px">暂无黑名单记录，可在命中队列中点击「屏蔽」快捷添加。</p>`}
+      </div>
+
+      <div class="section-block">
         <h2 class="section-title">当前生效规则预览</h2>
         <pre style="margin:0;padding:12px 14px;border-radius:var(--zen-radius-lg);background:var(--zen-surface-raised);border:1px solid var(--zen-border-muted);font-family:var(--zen-mono);font-size:12px;white-space:pre-wrap;overflow-x:auto">${esc(STATE.data.criteria || "")}</pre>
       </div>
     </div>
   `;
+
+  if ($("#manageBlacklistBtn", mount)) {
+    $("#manageBlacklistBtn", mount).onclick = openBlacklistModal;
+  }
+  $$("[data-unblock-id]", mount).forEach((b) => {
+    b.onclick = () => unblockSender({ id: Number(b.dataset.unblockId) }, b.dataset.unblockLabel);
+  });
+
+  bindDirtyState($("#rulesForm", mount), saveBtn, rulesHint);
 
   saveBtn.onclick = async () => {
     const directions = [];
@@ -2198,6 +2513,44 @@ function renderChannelsView(actions, mount) {
 
       ${deliveryHtml}
 
+      <div class="section-block" id="tplForm">
+        <div class="section-head">
+          <div>
+            <h2 class="section-title">通知消息模板</h2>
+            <p class="section-desc">决定新命中推送的排版格式，修改后可实时预览效果。</p>
+          </div>
+        </div>
+        <div class="field-grid" style="align-items:start">
+          <div style="display:flex;flex-direction:column;gap:12px">
+            <div class="field">
+              <label class="field-label" for="tplPreset">模板预设</label>
+              <select class="select" id="tplPreset"></select>
+              <span class="field-hint" id="tplPresetDesc"></span>
+            </div>
+            <div id="tplCustomWrap" style="display:none;flex-direction:column;gap:12px">
+              <div class="field">
+                <label class="field-label" for="tplCustomHeader">抬头模板（可选，留空不显示）</label>
+                <input class="input" id="tplCustomHeader" placeholder="群消息命中 · {count} 条{summary}">
+                <span class="field-hint">抬头支持变量：{count} 总数、{strong} 强意向数、{weak} 弱意向数、{summary} 统计摘要。</span>
+              </div>
+              <div class="field">
+                <label class="field-label" for="tplCustomItem">单条消息模板</label>
+                <textarea class="textarea" id="tplCustomItem" style="min-height:112px;font-family:var(--zen-mono);font-size:12px"></textarea>
+                <div id="tplVarChips" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:4px"></div>
+              </div>
+            </div>
+            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+              <button class="btn" id="saveTplBtn">保存模板</button>
+              <span class="dirty-hint" id="tplHint">有未保存更改，请点击保存</span>
+            </div>
+          </div>
+          <div class="field">
+            <label class="field-label">实时效果预览（示例数据）</label>
+            <pre id="tplPreview" style="margin:0;padding:12px 14px;min-height:180px;max-height:360px;overflow:auto;border-radius:var(--zen-radius-lg);background:var(--zen-surface-raised);border:1px solid var(--zen-border-muted);font-family:var(--zen-mono);font-size:12px;line-height:1.6;white-space:pre-wrap;word-break:break-word">正在加载预览...</pre>
+          </div>
+        </div>
+      </div>
+
       <div class="section-block">
         <div class="section-head">
           <div>
@@ -2296,6 +2649,95 @@ function renderChannelsView(actions, mount) {
       }
     };
   });
+
+  /* 通知消息模板 */
+  const tplCfg = d.notify.template || { preset: "detail", custom_header: "", custom_item: "" };
+  const tplMeta = d.notify.template_meta || { presets: [], vars: [], default_custom_header: "", default_custom_item: "" };
+  const tplPresets = tplMeta.presets || [];
+  const tplPresetEl = $("#tplPreset", mount);
+  const tplDescEl = $("#tplPresetDesc", mount);
+  const tplCustomWrap = $("#tplCustomWrap", mount);
+  const tplHeaderEl = $("#tplCustomHeader", mount);
+  const tplItemEl = $("#tplCustomItem", mount);
+  const tplPreviewEl = $("#tplPreview", mount);
+  const tplSaveBtn = $("#saveTplBtn", mount);
+  const tplHintEl = $("#tplHint", mount);
+  const tplChipsEl = $("#tplVarChips", mount);
+
+  tplPresetEl.innerHTML = tplPresets.map((p) => `<option value="${esc(p.id)}" ${tplCfg.preset === p.id ? "selected" : ""}>${esc(p.label)}</option>`).join("");
+  tplHeaderEl.value = tplCfg.custom_header || tplMeta.default_custom_header || "";
+  tplItemEl.value = tplCfg.custom_item || tplMeta.default_custom_item || "";
+  tplChipsEl.innerHTML = (tplMeta.vars || []).map((v) =>
+    `<button type="button" class="btn btn-sm tpl-var-chip" data-var="${esc(v.key)}" title="点击插入 ${esc(v.label)}">${esc(v.key)} ${esc(v.label)}</button>`
+  ).join("");
+
+  const syncTplUI = () => {
+    const cur = tplPresets.find((p) => p.id === tplPresetEl.value);
+    tplDescEl.textContent = cur ? cur.description : "";
+    tplCustomWrap.style.display = tplPresetEl.value === "custom" ? "flex" : "none";
+  };
+
+  let tplPreviewTimer = 0;
+  const refreshTplPreview = () => {
+    clearTimeout(tplPreviewTimer);
+    tplPreviewTimer = setTimeout(async () => {
+      try {
+        const res = await api("/api/channels/template/preview", {
+          method: "POST",
+          body: JSON.stringify({
+            preset: tplPresetEl.value,
+            custom_header: tplHeaderEl.value,
+            custom_item: tplItemEl.value,
+          }),
+        });
+        if (tplPreviewEl) tplPreviewEl.textContent = res.preview || "";
+      } catch (e) {
+        if (tplPreviewEl) tplPreviewEl.textContent = "预览失败：" + e.message;
+      }
+    }, 150);
+  };
+
+  syncTplUI();
+  refreshTplPreview();
+  const resetTplDirty = bindDirtyState($("#tplForm", mount), tplSaveBtn, tplHintEl, { promotePrimary: true });
+
+  tplPresetEl.onchange = () => { syncTplUI(); refreshTplPreview(); };
+  tplHeaderEl.oninput = refreshTplPreview;
+  tplItemEl.oninput = refreshTplPreview;
+
+  $$(".tpl-var-chip", mount).forEach((btn) => {
+    btn.onclick = () => {
+      const token = btn.dataset.var || "";
+      const start = tplItemEl.selectionStart ?? tplItemEl.value.length;
+      const end = tplItemEl.selectionEnd ?? tplItemEl.value.length;
+      tplItemEl.value = tplItemEl.value.slice(0, start) + token + tplItemEl.value.slice(end);
+      tplItemEl.focus();
+      tplItemEl.selectionStart = tplItemEl.selectionEnd = start + token.length;
+      tplItemEl.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+  });
+
+  tplSaveBtn.onclick = async () => {
+    tplSaveBtn.disabled = true;
+    try {
+      const res = await api("/api/channels/template", {
+        method: "POST",
+        body: JSON.stringify({
+          preset: tplPresetEl.value,
+          custom_header: tplHeaderEl.value,
+          custom_item: tplItemEl.value,
+        }),
+      });
+      if (STATE.data && STATE.data.notify && res.template) STATE.data.notify.template = res.template;
+      resetTplDirty();
+      toast("通知模板已保存");
+    } catch (e) {
+      shakeEl($("#tplForm", mount));
+      toast(e.message, true);
+    } finally {
+      tplSaveBtn.disabled = false;
+    }
+  };
 }
 
 function openChannelModal(chType, existing) {
@@ -2553,7 +2995,10 @@ function renderAccountView(actions, mount) {
             </div>
           </div>
         </details>
-        <div><button class="btn" id="saveTgCfgBtn">保存客户端设置</button></div>
+        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+          <button class="btn" id="saveTgCfgBtn">保存客户端设置</button>
+          <span class="dirty-hint" id="tgCfgHint">有未保存更改，请点击保存</span>
+        </div>
       </div>
 
       <div class="section-block">
@@ -2566,12 +3011,21 @@ function renderAccountView(actions, mount) {
             </select>
           </div>
           <div class="field">
-            <label class="field-label" for="digestTime">每日汇总时间（北京时间）</label>
-            <input class="input" id="digestTime" type="text" inputmode="numeric" maxlength="5" placeholder="21:00" value="${esc(sched.digest_time || "21:00")}" style="font-variant-numeric:tabular-nums">
-            <span class="field-hint">24 小时制，格式如 21:00 或 09:30。</span>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+              <label class="field-label" for="digestTime" style="margin:0">每日汇总</label>
+              <label class="switch" title="${sched.digest_enabled !== false ? "已启用每日汇总" : "已关闭每日汇总"}">
+                <input type="checkbox" id="digestEnabled" ${sched.digest_enabled !== false ? "checked" : ""} aria-label="开关每日汇总">
+                <span class="switch-track"><span class="switch-thumb"></span></span>
+              </label>
+            </div>
+            <input class="input" id="digestTime" type="text" inputmode="numeric" maxlength="5" placeholder="21:00" value="${esc(sched.digest_time || "21:00")}" ${sched.digest_enabled !== false ? "" : "disabled"} style="font-variant-numeric:tabular-nums">
+            <span class="field-hint" id="digestHint">${sched.digest_enabled !== false ? "北京时间，24 小时制，格式如 21:00 或 09:30。" : "已关闭，不再定时发送每日汇总。"}</span>
           </div>
         </div>
-        <div><button class="btn" id="saveSchedBtn">保存定时设置</button></div>
+        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+          <button class="btn" id="saveSchedBtn">保存定时设置</button>
+          <span class="dirty-hint" id="schedHint">有未保存更改，请点击保存</span>
+        </div>
       </div>
     </div>
   `;
@@ -2724,6 +3178,33 @@ function renderAccountView(actions, mount) {
     }
   };
 
+  bindDirtyState($("#tgCfgForm", mount), $("#saveTgCfgBtn", mount), $("#tgCfgHint", mount), { promotePrimary: true });
+  const resetSchedDirty = bindDirtyState($("#schedForm", mount), $("#saveSchedBtn", mount), $("#schedHint", mount), { promotePrimary: true, ignore: "#digestEnabled" });
+
+  $("#digestEnabled", mount).onchange = async () => {
+    const el = $("#digestEnabled", mount);
+    const on = el.checked;
+    el.disabled = true;
+    try {
+      const res = await api("/api/schedule", {
+        method: "POST",
+        body: JSON.stringify({ digest_enabled: on }),
+      });
+      if (STATE.data && res.schedule) STATE.data.schedule = res.schedule;
+      $("#digestTime", mount).disabled = !on;
+      $("#digestHint", mount).textContent = on
+        ? "北京时间，24 小时制，格式如 21:00 或 09:30。"
+        : "已关闭，不再定时发送每日汇总。";
+      resetSchedDirty();
+      toast(on ? "每日汇总已开启" : "每日汇总已关闭");
+    } catch (e) {
+      el.checked = !on;
+      toast(e.message, true);
+    } finally {
+      el.disabled = false;
+    }
+  };
+
   $("#saveSchedBtn", mount).onclick = async () => {
     try {
       await api("/api/schedule", {
@@ -2731,6 +3212,7 @@ function renderAccountView(actions, mount) {
         body: JSON.stringify({
           scan_interval_minutes: Number($("#scanInterval").value),
           digest_time: $("#digestTime").value.trim(),
+          digest_enabled: $("#digestEnabled").checked,
         }),
       });
       toast("定时设置已生效");

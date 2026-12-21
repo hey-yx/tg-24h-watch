@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="tg-24h-watch logo">
+  <defs>
+    <linearGradient id="tgWatchBg" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34B8F5"/>
+      <stop offset="55%" stop-color="#229ED9"/>
+      <stop offset="100%" stop-color="#1976D2"/>
+    </linearGradient>
+    <radialGradient id="tgRadarGlow" cx="41" cy="22" r="24" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Base Telegram blue squircle -->
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#tgWatchBg)"/>
+
+  <!-- Subtle radar glow radiating from plane nose -->
+  <circle cx="41" cy="22" r="24" fill="url(#tgRadarGlow)"/>
+
+  <!-- Radar ripple waves radiating toward upper-right -->
+  <path d="M41.8 14.0A8.5 8.5 0 0 1 49.7 21.9" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round" opacity="0.92"/>
+  <path d="M42.2 7.7A14.8 14.8 0 0 1 56.0 21.5" fill="none" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" opacity="0.54"/>
+
+  <!-- Modded Telegram paper plane -->
+  <g transform="translate(5.5 15.5) scale(1.62)">
+    <!-- Main wing -->
+    <path d="M21.05 4.24c.28-.14.58-.17.85-.06.32.12.56.39.66.72.07.25.09.61.02 1.07l-2.66 13.07c-.18.89-.69 1.11-1.39.69l-3.85-2.84-1.86 1.8c-.21.21-.39.39-.79.39l.27-3.93 7.15-6.46c.31-.28-.07-.43-.48-.16l-8.84 5.57-3.81-1.19c-.83-.26-.84-.83.17-1.23l14.9-5.74c.23-.09.45-.18.66-.27z" fill="#FFFFFF"/>
+    <!-- Inner crease fold for depth -->
+    <path d="M12.02 19.08l.27-3.93 2.52 1.86-1.86 1.8c-.21.21-.39.39-.79.39z" fill="#B8E0FA"/>
+    <!-- Tail shadow facet -->
+    <path d="M12.29 15.15l7.15-6.46c.31-.28-.07-.43-.48-.16l-8.84 5.57 2.17 1.05z" fill="#E3F2FD"/>
+  </g>
+</svg>
