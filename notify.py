@@ -5,7 +5,9 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import html
 import json
+import re
 import secrets
 import smtplib
 import ssl
@@ -326,26 +328,42 @@ def _request_raw(
     headers: dict | None = None,
     timeout: int = 15,
     method: str | None = None,
+    retries: int = 3,
 ) -> tuple[int, str]:
     hdrs = dict(headers or {})
-    req = urllib.request.Request(url, data=data, headers=hdrs, method=method or ("POST" if data is not None else "GET"))
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.status, resp.read().decode("utf-8", errors="replace")
-    except urllib.error.HTTPError as e:
-        body = ""
+    req_method = method or ("POST" if data is not None else "GET")
+    last_err: NotifyError | None = None
+    attempts = max(1, int(retries))
+    for attempt in range(attempts):
+        req = urllib.request.Request(url, data=data, headers=hdrs, method=req_method)
         try:
-            body = e.read().decode("utf-8", errors="replace")
-        except Exception:
-            pass
-        detail = body.strip()[:200]
-        raise NotifyError(f"接口返回 HTTP {e.code}" + (f"：{detail}" if detail else "")) from None
-    except urllib.error.URLError as e:
-        raise NotifyError(f"连接失败：{e.reason}") from None
-    except TimeoutError:
-        raise NotifyError("请求超时") from None
-    except Exception as e:  # noqa: BLE001
-        raise NotifyError(f"请求失败：{type(e).__name__}") from None
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.status, resp.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as e:
+            body = ""
+            try:
+                body = e.read().decode("utf-8", errors="replace")
+            except Exception:
+                pass
+            detail = body.strip()[:200]
+            err = NotifyError(f"接口返回 HTTP {e.code}" + (f"：{detail}" if detail else ""))
+            # 仅对 429 与 5xx 瞬态错误重试
+            if e.code in (429, 500, 502, 503, 504) and attempt + 1 < attempts:
+                last_err = err
+                time.sleep(1.0 * (2 ** attempt))
+                continue
+            raise err from None
+        except urllib.error.URLError as e:
+            last_err = NotifyError(f"连接失败：{e.reason}")
+        except TimeoutError:
+            last_err = NotifyError("请求超时")
+        except Exception as e:  # noqa: BLE001
+            # RemoteDisconnected / ConnectionResetError / SSLError 等网络瞬态异常均重试
+            last_err = NotifyError(f"请求失败：{type(e).__name__}")
+        if attempt + 1 < attempts:
+            time.sleep(1.0 * (2 ** attempt))
+    assert last_err is not None
+    raise last_err from None
 
 
 def _request_json(url: str, payload: dict | None = None, headers: dict | None = None, timeout: int = 15) -> dict:
@@ -478,12 +496,36 @@ def _send_slack_bot(cfg: dict, content: str) -> None:
             pass
 
 
+def _tg_html_text(text: str) -> str:
+    """将纯文本安全转为 Telegram HTML，并把 tg://user?id=... 转为可点击链接。"""
+    escaped = html.escape(text, quote=False)
+    return re.sub(
+        r"(tg://user\?id=\d+)",
+        r'<a href="\1">\1</a>',
+        escaped,
+    )
+
+
 def _send_telegram_bot(cfg: dict, content: str) -> None:
     base = str(cfg.get("api_base") or "https://api.telegram.org").strip().rstrip("/")
     token = str(cfg.get("bot_token") or "").strip()
     chat_id = str(cfg.get("chat_id") or "").strip()
     url = f"{base}/bot{urllib.parse.quote(token)}/sendMessage"
-    data = _request_json(url, {"chat_id": chat_id, "text": content, "disable_web_page_preview": True})
+    payload = {"chat_id": chat_id, "text": content, "disable_web_page_preview": True}
+    if "tg://user?id=" in content:
+        html_payload = {
+            "chat_id": chat_id,
+            "text": _tg_html_text(content),
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        }
+        try:
+            data = _request_json(url, html_payload)
+            if data.get("ok"):
+                return
+        except NotifyError:
+            pass
+    data = _request_json(url, payload)
     if not data.get("ok"):
         raise NotifyError(f"Telegram Bot 返回错误：{data.get('description') or data.get('error_code') or ''}".strip())
 
@@ -797,18 +839,23 @@ def format_alert(candidates: list[dict], max_text: int = 400, template: dict | N
         lines = [f"群消息命中 · {len(ordered)} 条{summary}"]
         for i, c in enumerate(ordered, 1):
             lvl = "强" if c.get("level") == "strong" else "弱"
-            ts = watch.fmt_time(int(c.get("date") or time.time()))
+            ts_raw = int(c.get("date") or time.time())
+            dt = datetime.fromtimestamp(ts_raw, watch.CST)
+            now_dt = datetime.now(watch.CST)
+            ts = dt.strftime("%H:%M") if dt.date() == now_dt.date() else dt.strftime("%m-%d %H:%M")
             chat_title = str(c.get("chat_title") or "").strip()
             username = str(c.get("sender_username") or "").strip().lstrip("@")
-            name = str(c.get("sender_name") or "").strip()
-            who = f"{name}(@{username})" if (name and username) else (f"@{username}" if username else name or (f"ID {c['sender_id']}" if c.get("sender_id") else ""))
-            meta = " · ".join(x for x in [chat_title, who, ts] if x)
+            meta = " · ".join(x for x in [chat_title, ts] if x)
             body = watch.one_line(str(c.get("text") or ""))[:max_text] or "（无文本）"
             link = str(c.get("link") or "").strip()
             prefix = f"{i}. " if multi else ""
             lines.append("")
             lines.append(f"{prefix}[{lvl}] {meta}")
-            lines.append(f"{body} → {link}" if link else body)
+            lines.append(body)
+            if link:
+                lines.append(f"原消息：{link}")
+            if username:
+                lines.append(f"私聊：https://t.me/{username}")
         return "\n".join(lines)
 
     if preset == "custom":

@@ -130,6 +130,20 @@ def open_db(cfg: dict) -> sqlite3.Connection:
         );
         CREATE INDEX IF NOT EXISTS idx_blocked_senders_sid ON blocked_senders(sender_id);
         CREATE INDEX IF NOT EXISTS idx_blocked_senders_uname ON blocked_senders(sender_username);
+        CREATE TABLE IF NOT EXISTS pending_notifications (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            channel_id TEXT NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'alert',
+            title TEXT NOT NULL DEFAULT '',
+            text TEXT NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 1,
+            max_attempts INTEGER NOT NULL DEFAULT 12,
+            last_error TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            sent_at INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_pending_notify_open ON pending_notifications(sent_at, attempts);
         """
     )
     # 只在首次迁移时写库；每次开库都写会让并发请求互相锁住。
@@ -390,27 +404,31 @@ def make_client(cfg: dict, session_path: str | None = None, account: dict | None
 
 
 ACCOUNT_TERMS = (
-    r"账号|账户|号子|成品号|成品|json|会员号|老号|新号|独享号|白号|"
-    r"会员|额度|订阅|token|account|plus|pro|号|渠道|号商|货"
+    r"账号|账户|号子|成品号|成品|json|会员号|老号|新号|独享号|白号|普号|小号|大号|"
+    r"企业号|团队号|个人号|教育号|学生号|国际号|国内号|国际版|国内版|"
+    r"会员|额度|积分|订阅|套餐|席位|车位|拼车|合租|共享|直充|"
+    r"cdk|key|api|激活码|兑换码|卡密|月卡|周卡|日卡|季卡|年卡|月付|年付|"
+    r"token|account|plus|pro|号|渠道|号商|源头|货"
 )
 
-# 高置信求购词：几乎只出现在求购/找购买渠道语境
+# 高置信求购词：几乎只出现在求购/找购买渠道语境（通用，不耦合具体产品）
 BUY_EXPLICIT_TERMS = (
-    r"求购|收购|急收|高价收|大量收|长期收|收点|收个|收几个|收批|收一批|收号|"
+    r"求购|收购|急收|高价收|大量收|收大量|批量收|无限收|长期收|带价收|收点|收个|收几个|收批|收一批|收号|收货|"
     r"买号|买个|买几个|买点|想买|想收|想入|要买|要收|急需|"
-    r"(?:求个|求一个|求几个)(?!\s*(?:[^\n，。,.!！?？号]{0,10}?(?:链接|连接|公告|地址|网址|文档|教程|脚本|插件|软件|工具|群|频道|方法|思路|代码|安装包|下载地址)))|求带|求渠道|找渠道|"
+    r"想要(?:一个|个|几个|点)?(?!\s*(?:[^\n，。,.!！?？号]{0,10}?(?:链接|连接|公告|地址|网址|文档|教程|脚本|插件|软件|工具|群|频道|方法|思路|代码|安装包|下载地址)))|"
+    r"(?:求个|求一个|求几个|来个|来点|来几个)(?!\s*(?:[^\n，。,.!！?？号]{0,10}?(?:链接|连接|公告|地址|网址|文档|教程|脚本|插件|软件|工具|群|频道|方法|思路|代码|安装包|下载地址)))|求带|求渠道|找渠道|求源头|找源头|"
     r"哪里买|在哪买|去哪买|哪儿买|哪有卖|哪里有卖|哪里有号|怎么买|咋买|如何买|如何购买|怎么购买|"
-    r"谁卖|谁出|谁在出|谁有卖|有人出|有人卖|有出的吗|有卖的吗|还出吗|还有号吗|有号吗|有货吗|"
-    r"蹲一个|蹲个|等一个|求推荐[^\n]{0,6}号商|找[^\n]{0,6}号商|有没有[^\n]{0,6}号商|"
+    r"谁卖|谁出|谁在出|谁有卖|有人出|有人卖|有人有|有出的吗|有卖的吗|有拼车的吗|有人拼车吗|还出吗|还有号吗|有号吗|有货吗|"
+    r"蹲一个|蹲个|等一个|求推荐[^\n]{0,6}(?:号商|渠道|商家|店)|找[^\n]{0,6}(?:号商|渠道|商家|源头)|有没有[^\n]{0,6}(?:号商|渠道|商家|源头)|"
     r"wtb|want\s+to\s+buy|anyone\s+selling|where\s+to\s+buy"
 )
 
 # 需搭配交易标的词（ACCOUNT_TERMS）且排除普通讨论后才算求购的弱意向词
 BUY_SOFT_TERMS = (
-    r"(?<!不要)(?<!只要)(?<!快要)(?<!需)要|"
-    r"(?<!收不到)(?<!收到)(?<!查收)(?<!接收)(?<!回收)收(?![不到])|"
+    r"(?<!不)(?<!只)(?<!快)(?<!需)(?<!主)(?<!重)(?<!必)要|"
+    r"(?<!收不到)(?<!收到)(?<!查收)(?<!接收)(?<!回收)(?<!吸收)(?<!没收)收(?![不到])|"
     r"求(?!问|助|教|教程|脚本|方法|大佬|指教|科普|解释|证)|"
-    r"买(?!了|过|完|到|错|贵|亏|的(?!话))|想(?!问|知道|不通)|(?<!不)需要(?!\s*(?:高速|响应|注意|重启|更新|升级|自己|手动|登录|绑定|认证|等待|时间|配置|部署|用到))|缺|蹲|找|有没有|谁有|有吗|哪里有|哪有|还有吗|来个"
+    r"买(?!了|过|完|到|错|贵|亏|的(?!话))|想(?!问|知道|不通)|(?<!不)需要(?!\s*(?:高速|响应|注意|重启|更新|升级|自己|手动|登录|绑定|认证|等待|时间|配置|部署|用到))|缺|蹲|找|有没有|有人有|谁有|有卖|有吗|哪里有|哪有|还有吗|拼车|来个|来点"
 )
 
 # 高置信出售词
@@ -467,9 +485,17 @@ def patterns_from_intent(intent: dict) -> dict:
     if "buy" in directions:
         be = "(?:" + BUY_EXPLICIT_TERMS + ")"
         bs = "(?:" + BUY_SOFT_TERMS + ")"
+        # 通用极简求购短句（如“收wb”、“求wb国际版”、“谁有小浣熊”、“wb 3.5 收”、“有卖小浣熊的吗”）
+        short_buy_prefix = (
+            r"(?<!不)(?<!没)(?<!别)(?<!已)(?<!刚)(?<!再)(?<!收不到)(?<!收到)(?<!查收)(?<!接收)(?<!回收)(?<!吸收)(?<!没收)"
+            r"(?:收|求|买|谁有|有卖|有没有卖|收不收)(?![不到问助教])"
+        )
+        short_buy_suffix = r"(?:收|求购|怎么买|哪里买|在哪买|有卖(?:的)?吗|有人出吗|有人卖吗|有人有吗|谁有|拼车|蹲一个)"
         buy_explicit_pats = [
             be + r"[\s\S]{0,40}" + prod,
             prod + r"[\s\S]{0,40}" + be,
+            short_buy_prefix + r"\s*(?:点|个|一批|大量|无限|长期|国内版?|国际版?|全新|成品)?\s*" + prod,
+            prod + r"[\s,，:：0-9a-zA-Z._-]{0,16}(?:国内版?|国际版?|成品|号|账号)?\s*" + short_buy_suffix,
         ]
         # 软求购词必须同时出现交易标的词与产品词（避免“有没有对齐指纹”、“我有个号登wb”误报）
         buy_soft_pats = [
@@ -677,13 +703,18 @@ async def _scan_account(
                     cutoff = datetime.now(timezone.utc) - timedelta(hours=backfill_h)
                     async for m in client.iter_messages(ent, offset_date=cutoff, limit=limit, reverse=True):
                         msgs.append(m)
-                last_id = max([latest_id] + [m.id for m in msgs])
+                if len(msgs) >= limit and msgs:
+                    # 本批达到上限时只推进到已拉取的最大 ID，避免跳过后续历史消息
+                    last_id = max(m.id for m in msgs)
+                else:
+                    last_id = max([latest_id] + [m.id for m in msgs])
                 db.execute(
                     "INSERT INTO chats(chat_id,title,username,last_id,updated_at) VALUES(?,?,?,?,?)",
                     (chat_id, title, username, last_id, now),
                 )
             else:
                 last_id = row[0]
+                truncated = False
                 if latest_id > last_id:
                     try:
                         async for m in client.iter_messages(ent, min_id=last_id, limit=limit, reverse=True):
@@ -700,9 +731,12 @@ async def _scan_account(
                         msgs.sort(key=lambda m: m.id)
                     if msgs:
                         last_id = max(last_id, max(m.id for m in msgs))
+                        truncated = len(msgs) >= limit
+                # 仅当本批未截断时才推进到 latest_id，否则下轮从 last_id 继续补扫
+                next_last_id = last_id if truncated else max(last_id, latest_id)
                 db.execute(
                     "UPDATE chats SET title=?, username=?, last_id=?, updated_at=? WHERE chat_id=?",
-                    (title, username, max(last_id, latest_id), now, chat_id),
+                    (title, username, next_last_id, now, chat_id),
                 )
             for m in msgs:
                 if m.out or m.action is not None:

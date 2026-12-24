@@ -587,9 +587,84 @@ def _meta_put(db, key: str, value) -> None:
 
 def _notify_record(cfg: dict, text: str, kind: str, title: str) -> list[dict]:
     try:
-        return notify.notify_all(cfg, text, kind=kind, title=title)
+        results = notify.notify_all(cfg, text, kind=kind, title=title)
     except Exception as e:  # noqa: BLE001
-        return [{"id": "", "name": "通知", "ok": False, "error": str(e)}]
+        results = [{"id": "", "name": "通知", "ok": False, "error": str(e)}]
+    # 对发送失败的具体渠道写入持久化补发队列，下轮扫描自动重试
+    failed = [r for r in results if not r.get("ok") and r.get("id")]
+    if failed:
+        now = int(time.time())
+        db = watch.open_db(cfg)
+        try:
+            for r in failed:
+                db.execute(
+                    """
+                    INSERT INTO pending_notifications(channel_id, kind, title, text, attempts, max_attempts, last_error, created_at, updated_at, sent_at)
+                    VALUES(?, ?, ?, ?, 1, 12, ?, ?, ?, 0)
+                    """,
+                    (str(r.get("id")), kind, title, text, str(r.get("error") or "")[:300], now, now),
+                )
+            db.commit()
+        finally:
+            db.close()
+    return results
+
+
+def flush_pending_notifications(cfg: dict) -> list[dict]:
+    """补发此前因网络瞬态失败而入队的推送任务。"""
+    channels = {
+        str(ch.get("id") or ""): ch
+        for ch in ((cfg.get("notify") or {}).get("channels") or [])
+        if ch.get("enabled", True)
+    }
+    db = watch.open_db(cfg)
+    try:
+        rows = db.execute(
+            """
+            SELECT id, channel_id, kind, title, text, attempts, max_attempts
+            FROM pending_notifications
+            WHERE sent_at = 0 AND attempts < max_attempts
+            ORDER BY id ASC
+            LIMIT 20
+            """
+        ).fetchall()
+    finally:
+        db.close()
+    if not rows:
+        return []
+    outcomes: list[dict] = []
+    now = int(time.time())
+    db = watch.open_db(cfg)
+    try:
+        for row_id, ch_id, kind, title, text, attempts, max_attempts in rows:
+            ch = channels.get(str(ch_id))
+            if not ch:
+                # 渠道已删除或被禁用，标记为不再重试
+                db.execute(
+                    "UPDATE pending_notifications SET attempts=?, last_error=?, updated_at=? WHERE id=?",
+                    (max_attempts, "渠道已删除或禁用", now, row_id),
+                )
+                continue
+            try:
+                notify.send_message(ch, text, kind=kind, title=title)
+                db.execute(
+                    "UPDATE pending_notifications SET sent_at=?, attempts=?, last_error='', updated_at=? WHERE id=?",
+                    (now, attempts + 1, now, row_id),
+                )
+                outcomes.append({"pending_id": row_id, "id": ch_id, "name": ch.get("name", ""), "ok": True, "error": ""})
+            except Exception as e:  # noqa: BLE001
+                err = str(e)[:300]
+                db.execute(
+                    "UPDATE pending_notifications SET attempts=?, last_error=?, updated_at=? WHERE id=?",
+                    (attempts + 1, err, now, row_id),
+                )
+                outcomes.append({"pending_id": row_id, "id": ch_id, "name": ch.get("name", ""), "ok": False, "error": err})
+        db.commit()
+    finally:
+        db.close()
+    if outcomes:
+        watch.log("pending notify retry " + json.dumps(outcomes, ensure_ascii=False)[:400])
+    return outcomes
 
 
 def run_scheduled_scan() -> None:
@@ -598,6 +673,11 @@ def run_scheduled_scan() -> None:
         return
     now = int(time.time())
     cfg = load_cfg()
+    # 先补发历史失败推送，避免新消息堆积时旧消息迟迟不发
+    try:
+        flush_pending_notifications(cfg)
+    except Exception as e:  # noqa: BLE001
+        watch.log(f"pending notify flush error: {type(e).__name__}: {e}")
     db = watch.open_db(cfg)
     ok = False
     new: list[dict] = []
